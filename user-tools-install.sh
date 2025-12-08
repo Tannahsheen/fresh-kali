@@ -1,104 +1,159 @@
 #!/bin/bash
-# user-tools-installer.sh
-# Run as a normal user after installing Kali.
-# Installs core pentest tools via apt and pipx, plus BloodHound CE.
+# Kali Internal Pentest Bootstrap Script
 
-set -e
-
-echo "Starting pentest tool installation..."
+echo "Starting Kali pentest tool installation..."
 
 # ----------------------------------------
 # Ensure pipx exists
 # ----------------------------------------
 if ! command -v pipx >/dev/null 2>&1; then
-    echo "pipx not found. Installing via pip user install..."
+    echo "pipx not found. Installing..."
     python3 -m pip install --user pipx --break-system-packages
     python3 -m pipx ensurepath
-    echo "pipx installed. Restart your shell or source ~/.bashrc if needed."
 fi
 
 export PATH="$HOME/.local/bin:$PATH"
 
 # ----------------------------------------
-# Helpers
+# pipx installer helpers
 # ----------------------------------------
 install_pipx_git() {
     local repo_url=$1
     local pkg_name=$2
 
-    if pipx list | grep -i "$pkg_name" >/dev/null 2>&1; then
+    if pipx list | grep -qi "$pkg_name"; then
         echo "$pkg_name already installed. Skipping."
-        return
+    else
+        echo "Installing $pkg_name from $repo_url..."
+        pipx install "git+$repo_url" || echo "pipx install for $pkg_name failed, continuing."
     fi
-
-    echo "Installing $pkg_name from $repo_url..."
-    pipx install --force "git+$repo_url"
 }
 
 install_pipx_pypi() {
     local pkg_name=$1
 
-    if pipx list | grep -i "$pkg_name" >/dev/null 2>&1; then
+    if pipx list | grep -qi "$pkg_name"; then
         echo "$pkg_name already installed. Skipping."
-        return
+    else
+        echo "Installing $pkg_name from PyPI..."
+        pipx install "$pkg_name" || echo "pipx install for $pkg_name failed, continuing."
     fi
-
-    echo "Installing $pkg_name from PyPI..."
-    pipx install --force "$pkg_name"
 }
 
 # ----------------------------------------
 # APT tools
 # ----------------------------------------
-echo "Updating apt package index..."
 sudo apt update
 
-echo "Installing apt-based tools..."
 sudo apt install -y \
     nmap \
     masscan \
     ffuf \
     feroxbuster \
-    seclists
+    seclists \
+    git \
+    docker.io \
+    docker-compose \
+    metasploit-framework \
+    proxychains4 \
+    smbclient \
+    samba-common-bin \
+    ldap-utils \
+    rlwrap \
+    ruby \
+    ruby-dev \
+    build-essential \
+    wget
+
+sudo systemctl enable --now docker
 
 # ----------------------------------------
 # pipx tools
 # ----------------------------------------
-echo "Installing NetExec..."
-install_pipx_git "https://github.com/Pennyw0rth/NetExec.git" "netexec"
-
-echo "Installing Impacket..."
+install_pipx_git "https://github.com/Pennyw0rth/NetExec" "netexec"
 install_pipx_pypi "impacket"
-
-echo "Installing Responder..."
-install_pipx_git "https://github.com/lgandx/Responder.git" "responder"
-
-echo "Installing Sublist3r..."
-install_pipx_git "https://github.com/aboul3la/Sublist3r.git" "sublist3r"
-
-echo "Installing Certipy..."
+install_pipx_git "https://github.com/lgandx/Responder" "responder"
+install_pipx_git "https://github.com/aboul3la/Sublist3r" "sublist3r"
 install_pipx_pypi "certipy-ad"
+install_pipx_git "https://github.com/dirkjanm/mitm6" "mitm6"
 
 # ----------------------------------------
-# BloodHound CE
+# Kerbrute ARM64 binary
 # ----------------------------------------
-echo "Checking for BloodHound CE..."
-
-if command -v bloodhound-ce >/dev/null 2>&1; then
-    echo "BloodHound CE already installed. Skipping."
-else
-    echo "Installing BloodHound CE..."
-    curl -LO https://ghst.ly/getbhce
-    sudo bash getbhce
-    rm getbhce
+if ! command -v kerbrute >/dev/null 2>&1; then
+    wget -O kerbrute https://github.com/ropnop/kerbrute/releases/latest/download/kerbrute_linux_arm64
+    chmod +x kerbrute
+    sudo mv kerbrute /usr/local/bin/
 fi
 
 # ----------------------------------------
-# PATH sanity
+# evil-winrm
 # ----------------------------------------
-if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
-    echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
-    export PATH="$HOME/.local/bin:$PATH"
+sudo gem install evil-winrm || true
+
+# ----------------------------------------
+# Coercion tools cloned to ~/tools
+# ----------------------------------------
+mkdir -p ~/tools
+
+[ ! -d ~/tools/PetitPotam ] && git clone https://github.com/topotam/PetitPotam ~/tools/PetitPotam
+[ ! -d ~/tools/DFSCoerce ] && git clone https://github.com/Wh04m1001/DFSCoerce ~/tools/DFSCoerce
+[ ! -d ~/tools/ShadowCoerce ] && git clone https://github.com/Wh04m1001/ShadowCoerce ~/tools/ShadowCoerce
+
+# ----------------------------------------
+# BloodHound CE via docker-compose
+# ----------------------------------------
+if [ ! -d ~/bloodhound-ce ]; then
+    git clone https://github.com/SpecterOps/BloodHound ~/bloodhound-ce
 fi
 
-echo "Pentest tools installed successfully. System ready."
+cd ~/bloodhound-ce/docker
+sudo docker-compose up -d || echo "BloodHound CE containers failed to start (likely ARM64 architecture)."
+cd ~
+
+# ----------------------------------------
+# Add aliases/functions to both zsh & bash
+# ----------------------------------------
+append_rc() {
+    local rcfile=$1
+    touch "$rcfile"
+
+    if ! grep -q "mkcd()" "$rcfile"; then
+        cat << 'EOF' >> "$rcfile"
+
+function mkcd() { mkdir "$1"; cd "$1"; }
+
+function td() {
+    directory=$(tr -dc 'a-zA-Z0-9' < /dev/urandom | fold -w 32 | head -n 1)
+    mkdir "/tmp/$directory"
+    cd "/tmp/$directory"
+}
+
+function tf() {
+    file=tf-$(tr -dc 'a-zA-Z0-9' < /dev/urandom | fold -w 5 | head -n 1)
+    vim "/tmp/$file"
+    echo "$file"
+}
+
+function cl() {
+    DIR="$1"; [ -z "$DIR" ] && DIR="$HOME"
+    builtin cd "$DIR" && ls
+}
+
+alias ip-grepper="grep -o '[0-9]\\{1,3\\}\\.[0-9]\\{1,3\\}\\.[0-9]\\{1,3\\}\\.[0-9]\\{1,3\\}'"
+
+# SUDO-FORCED BHCE LAUNCH (fixed)
+alias bhce='sudo systemctl start docker; sudo docker-compose -f ~/bloodhound-ce/docker/docker-compose.yml up -d; xdg-open http://localhost:8080 >/dev/null 2>&1 &'
+
+EOF
+    fi
+}
+
+append_rc ~/.bashrc
+append_rc ~/.zshrc
+
+source ~/.zshrc || true
+source ~/.bashrc || true
+
+echo "Pentest environment ready. Open a fresh terminal."
+echo "Use: bhce"
