@@ -1,5 +1,8 @@
 #!/bin/bash
 # Kali Internal Pentest Bootstrap Script
+# Includes: pentest tools, SSH hardening, XRDP remote desktop
+
+set -e
 
 echo "Starting Kali pentest tool installation..."
 
@@ -63,9 +66,85 @@ sudo apt install -y \
     ruby \
     ruby-dev \
     build-essential \
-    wget
+    wget \
+    openssh-server \
+    xrdp \
+    xfce4 \
+    xfce4-goodies \
+    dbus-x11 \
+    xorg
 
 sudo systemctl enable --now docker
+
+# ----------------------------------------
+# SSH Setup & Hardening
+# ----------------------------------------
+echo ""
+echo "[*] Configuring SSH..."
+
+sudo systemctl enable --now ssh
+
+# Back up original config
+sudo cp /etc/ssh/sshd_config /etc/ssh/sshd_config.bak
+
+# Write SSH config — password auth only (VPN-protected box)
+sudo tee /etc/ssh/sshd_config.d/99-pentest.conf > /dev/null << 'SSHEOF'
+# Pentest box SSH config (VPN-only, password auth)
+
+Port 2222
+
+PermitRootLogin no
+PasswordAuthentication yes
+
+
+MaxAuthTries 10
+LoginGraceTime 30
+ClientAliveInterval 300
+ClientAliveCountMax 2
+X11Forwarding yes
+PrintLastLog yes
+
+PermitEmptyPasswords no
+UsePAM yes
+SSHEOF
+
+# Generate host keys if missing
+sudo ssh-keygen -A
+
+echo "[*] SSH configured on port 2222 (password auth, VPN-only)."
+echo "    >> Make sure your OS user has a strong password set (passwd \$USER)"
+
+sudo systemctl restart ssh
+
+# ----------------------------------------
+# XRDP / Remote Desktop Setup
+# ----------------------------------------
+echo ""
+echo "[*] Configuring XRDP (RDP on port 3389)..."
+
+# Tell XRDP to use XFCE (most reliable on Kali)
+cat > ~/.xsession << 'XSEOF'
+xfce4-session
+XSEOF
+chmod +x ~/.xsession
+
+# Fix common XRDP/polkit auth issue
+sudo tee /etc/polkit-1/localauthority/50-local.d/45-allow-colord.pkla > /dev/null << 'POLKIT'
+[Allow Colord all Users]
+Identity=unix-user:*
+Action=org.freedesktop.color-manager.create-device;org.freedesktop.color-manager.create-profile;org.freedesktop.color-manager.delete-device;org.freedesktop.color-manager.delete-profile;org.freedesktop.color-manager.modify-device;org.freedesktop.color-manager.modify-profile
+ResultAny=no
+ResultInactive=no
+ResultActive=yes
+POLKIT
+
+# Enable and start XRDP
+sudo systemctl enable --now xrdp
+sudo systemctl enable --now xrdp-sesman
+
+echo "[*] XRDP configured on port 3389 (default)."
+echo "    >> Connect with any RDP client: mstsc, Remmina, FreeRDP"
+echo "    >> RDP login: use the box's OS username/password"
 
 # ----------------------------------------
 # pipx tools
@@ -96,9 +175,9 @@ sudo gem install evil-winrm || true
 # ----------------------------------------
 mkdir -p ~/tools
 
-[ ! -d ~/tools/PetitPotam ] && git clone https://github.com/topotam/PetitPotam ~/tools/PetitPotam
-[ ! -d ~/tools/DFSCoerce ] && git clone https://github.com/Wh04m1001/DFSCoerce ~/tools/DFSCoerce
-[ ! -d ~/tools/ShadowCoerce ] && git clone https://github.com/Wh04m1001/ShadowCoerce ~/tools/ShadowCoerce
+[ ! -d ~/tools/PetitPotam ]    && git clone https://github.com/topotam/PetitPotam    ~/tools/PetitPotam
+[ ! -d ~/tools/DFSCoerce ]     && git clone https://github.com/Wh04m1001/DFSCoerce   ~/tools/DFSCoerce
+[ ! -d ~/tools/ShadowCoerce ]  && git clone https://github.com/Wh04m1001/ShadowCoerce ~/tools/ShadowCoerce
 
 # ----------------------------------------
 # BloodHound CE via docker-compose
@@ -140,10 +219,39 @@ function cl() {
     builtin cd "$DIR" && ls
 }
 
-alias ip-grepper="grep -o '[0-9]\\{1,3\\}\\.[0-9]\\{1,3\\}\\.[0-9]\\{1,3\\}\\.[0-9]\\{1,3\\}'"
+alias ip-grepper="grep -o '[0-9]\{1,3\}\.[0-9]\{1,3\}\.[0-9]\{1,3\}\.[0-9]\{1,3\}'"
 
-# SUDO-FORCED BHCE LAUNCH (fixed)
+# BloodHound CE
 alias bhce='sudo systemctl start docker; sudo docker-compose -f ~/bloodhound-ce/docker/docker-compose.yml up -d; xdg-open http://localhost:8080 >/dev/null 2>&1 &'
+
+# Remote access status
+alias check-remote='echo "=== SSH ===" && sudo systemctl status ssh --no-pager -l | grep -E "Active|Port" ; echo "=== XRDP ===" && sudo systemctl status xrdp --no-pager -l | grep Active'
+
+# Show box IPs (quick ref for operators)
+alias myips='ip -4 addr show | grep -oP "(?<=inet )[\d.]+" | grep -v 127'
+
+# --- Recon / Scanning ---
+# Quick scan: top ports, version+script detection, save all formats
+# Usage: nmapq <target> <output-basename>
+function nmapq() { sudo nmap -sCV -T4 --open -oA "$2" "$1"; }
+
+# Full scan: all 65535 ports, then version+script on found ports
+# Usage: nmapfull <target> <output-basename>
+function nmapfull() {
+    sudo nmap -p- -T4 --open "$1" -oG "${2}_allports" \
+    && ports=$(grep -oP '\d+(?=/open)' "${2}_allports.gnmap" | paste -sd,) \
+    && sudo nmap -sCV -p "$ports" "$1" -oA "${2}_detail"
+}
+
+# --- Listeners ---
+# rlwrap netcat listener: usage: rlnc <port>
+function rlnc() { rlwrap nc -lvnp "$1"; }
+
+# MSF multi/handler shorthand: usage: handler <port> <payload>
+# e.g. handler 4444 windows/x64/meterpreter/reverse_tcp
+function handler() {
+    sudo msfconsole -q -x "use multi/handler; set LHOST 0.0.0.0; set LPORT $1; set payload $2; run"
+}
 
 EOF
     fi
@@ -152,8 +260,28 @@ EOF
 append_rc ~/.bashrc
 append_rc ~/.zshrc
 
-source ~/.zshrc || true
-source ~/.bashrc || true
+source ~/.zshrc 2>/dev/null || true
+source ~/.bashrc 2>/dev/null || true
 
-echo "Pentest environment ready. Open a fresh terminal."
-echo "Use: bhce"
+# ----------------------------------------
+# Summary
+# ----------------------------------------
+echo ""
+echo "============================================"
+echo " Pentest environment ready."
+echo "============================================"
+echo ""
+echo " SSH  → port 2222 (password auth)"
+echo "       Set a password if needed: passwd \$USER"
+echo ""
+echo " RDP  → port 3389"
+echo "       Connect with mstsc / Remmina / FreeRDP"
+echo "       Use OS username + password"
+echo ""
+echo " Box IPs:"
+ip -4 addr show | grep -oP "(?<=inet )[\d.]+" | grep -v 127 | sed 's/^/       /'
+echo ""
+echo " Aliases:  bhce | check-remote | myips"
+echo " Functions: nmapq | nmapfull | rlnc | handler"
+echo "============================================"
+echo " Open a fresh terminal to load shell aliases."
