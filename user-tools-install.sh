@@ -111,7 +111,7 @@ SSHEOF
 # Generate host keys if missing
 sudo ssh-keygen -A
 
-echo "[*] SSH configured on port 2222 (password auth, VPN-only)."
+echo "[*] SSH configured on port 2222."
 echo "    >> Make sure your OS user has a strong password set (passwd \$USER)"
 
 sudo systemctl restart ssh
