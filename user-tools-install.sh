@@ -1,6 +1,7 @@
 #!/bin/bash
 # Kali Internal Pentest Bootstrap Script
-# Includes: pentest tools, SSH hardening, XRDP remote desktop
+# Includes: pentest tools, SSH hardening, XRDP remote desktop,
+#           zsh + Oh My Zsh + ohmy-pentest-report prompt theme
 
 set -e
 
@@ -191,6 +192,54 @@ sudo docker-compose up -d || echo "BloodHound CE containers failed to start (lik
 cd ~
 
 # ----------------------------------------
+# Zsh: Oh My Zsh + ohmy-pentest-report theme
+# https://github.com/sikumy/ohmy-pentest-report
+# (runs before the rc aliases so the OMZ installer
+#  doesn't move them into .zshrc.pre-oh-my-zsh)
+# ----------------------------------------
+echo ""
+echo "[*] Setting up zsh + ohmy-pentest-report theme..."
+
+sudo apt install -y zsh curl git
+
+if [ ! -d "$HOME/.oh-my-zsh" ]; then
+    RUNZSH=no CHSH=no sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" "" --unattended
+fi
+
+ZSH_CUSTOM="${ZSH_CUSTOM:-$HOME/.oh-my-zsh/custom}"
+mkdir -p "$ZSH_CUSTOM/themes" "$ZSH_CUSTOM/plugins"
+
+# Theme repo + theme file (OMZ loads $ZSH_CUSTOM/themes/<name>.zsh-theme)
+if [ ! -d "$ZSH_CUSTOM/themes/ohmy-pentest-report" ]; then
+    git clone https://github.com/sikumy/ohmy-pentest-report "$ZSH_CUSTOM/themes/ohmy-pentest-report"
+else
+    git -C "$ZSH_CUSTOM/themes/ohmy-pentest-report" pull --ff-only || true
+fi
+cp "$ZSH_CUSTOM/themes/ohmy-pentest-report/ohmy-pentest-report.zsh-theme" \
+   "$ZSH_CUSTOM/themes/ohmy-pentest-report.zsh-theme"
+
+# Plugins (same set as the Mac)
+[ ! -d "$ZSH_CUSTOM/plugins/zsh-autosuggestions" ] && \
+    git clone https://github.com/zsh-users/zsh-autosuggestions "$ZSH_CUSTOM/plugins/zsh-autosuggestions"
+[ ! -d "$ZSH_CUSTOM/plugins/zsh-syntax-highlighting" ] && \
+    git clone https://github.com/zsh-users/zsh-syntax-highlighting "$ZSH_CUSTOM/plugins/zsh-syntax-highlighting"
+
+# .zshrc: theme, plugins, and the git async-prompt fix (must precede sourcing OMZ)
+sed -i 's/^ZSH_THEME=.*/ZSH_THEME="ohmy-pentest-report"/' ~/.zshrc
+sed -i 's/^plugins=(.*)/plugins=(git zsh-autosuggestions zsh-syntax-highlighting web-search)/' ~/.zshrc
+if ! grep -q "async-prompt force" ~/.zshrc; then
+    sed -i "/^source \$ZSH\/oh-my-zsh.sh/i zstyle ':omz:alpha:lib:git' async-prompt force" ~/.zshrc
+fi
+
+# Default shell -> zsh
+if [ "$(getent passwd "$USER" | cut -d: -f7)" != "$(command -v zsh)" ]; then
+    sudo chsh -s "$(command -v zsh)" "$USER"
+fi
+
+echo "[*] Theme installed. In a new shell: enableall | setip tun0 | setip public"
+echo "    Command log: ~/.pentest_history"
+
+# ----------------------------------------
 # Add aliases/functions to both zsh & bash
 # ----------------------------------------
 append_rc() {
@@ -283,5 +332,7 @@ ip -4 addr show | grep -oP "(?<=inet )[\d.]+" | grep -v 127 | sed 's/^/       /'
 echo ""
 echo " Aliases:  bhce | check-remote | myips"
 echo " Functions: nmapq | nmapfull | rlnc | handler"
+echo " Prompt:   ohmy-pentest-report (enableall, setip <iface|ip|public>)"
+echo "           commands logged to ~/.pentest_history"
 echo "============================================"
 echo " Open a fresh terminal to load shell aliases."
